@@ -1,3 +1,16 @@
+---
+title: Hosted server setup
+type: operation
+created: 2026-11-12
+updated: 2026-11-12
+sources:
+  - code: leLab-main/ecosystem.config.js
+  - code: leLab-main/lelab/scripts/lelab.py
+  - code: leLab-main/pyproject.toml
+  - code: start.sh
+verified_at: cdf7283
+---
+
 # Hosted server setup
 
 How LeLab runs on a hosted server (staging today, production next) so that

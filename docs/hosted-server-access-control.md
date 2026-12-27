@@ -1,3 +1,13 @@
+---
+title: Access control on the hosted server
+type: operation
+created: 2026-11-05
+updated: 2026-11-05
+sources:
+  - code: leLab-main/lelab/server.py
+verified_at: cdf7283
+---
+
 # Improvement: access control on the hosted server
 
 **Status:** deferred. Not part of the browser-recording work.
