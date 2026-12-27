@@ -74,6 +74,13 @@ def _is_side(value: Any) -> bool:
     return type(value) is int and 0 < value <= MAX_CAMERA_SIDE
 
 
+def _parse_task(message: dict[str, Any]) -> str:
+    task = message.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise BrowserRecordingError("task must describe what the arm is doing.")
+    return task.strip()
+
+
 def parse_start(message: dict[str, Any]) -> tuple[str, str, int, dict[str, tuple[int, int]], bool]:
     """Check a start message. Returns (dataset name, task, fps, {camera: (height, width)}, resume)."""
     name = message.get("dataset_name")
@@ -88,9 +95,7 @@ def parse_start(message: dict[str, Any]) -> tuple[str, str, int, dict[str, tuple
             "dataset_name must be letters, digits, '-', '_' or '.', "
             f"at most {MAX_NAME_LENGTH} characters, without '--' or '..'."
         )
-    task = message.get("task")
-    if not isinstance(task, str) or not task.strip():
-        raise BrowserRecordingError("task must describe what the arm is doing.")
+    task = _parse_task(message)
     fps = message.get("fps", DEFAULT_FPS)
     if type(fps) is not int or not 0 < fps <= MAX_FPS:
         raise BrowserRecordingError(f"fps must be a whole number from 1 to {MAX_FPS}.")
@@ -111,7 +116,7 @@ def parse_start(message: dict[str, Any]) -> tuple[str, str, int, dict[str, tuple
     resume = message.get("resume", False)
     if type(resume) is not bool:
         raise BrowserRecordingError("resume must be true or false.")
-    return name, task.strip(), fps, cameras, resume
+    return name, task, fps, cameras, resume
 
 
 def _joint_values(header: dict[str, Any], key: str) -> np.ndarray:
@@ -253,6 +258,14 @@ class BrowserRecording:
     def saved_episodes(self) -> int:
         return len(self.kept)
 
+    def set_task(self, task: str) -> dict[str, Any]:
+        """Use this instruction from the next episode on (Challenge 7 records a
+        different one each time)."""
+        if self.dataset.has_pending_frames():
+            raise BrowserRecordingError("The task can only change between episodes.")
+        self.task = task
+        return {"type": "task_set", "task": task}
+
     def add_frame(self, payload: bytes) -> None:
         state, action, images = decode_frame(payload, self.cameras)
         self.dataset.add_frame(
@@ -383,6 +396,8 @@ async def handle_browser_recording(websocket: WebSocket) -> None:
     episode (see decode_frame). Then, each answered once the frames sent before
     it are done:
 
+    - {"type": "set_task", "task"}: {"type": "task_set", "task"}. The episodes
+      from here on get this instruction; only between episodes.
     - {"type": "save_episode"}: {"type": "episode_saved", "frames",
       "saved_episodes"}, or {"type": "episode_empty", "saved_episodes"}
     - {"type": "discard_episode"}: {"type": "episode_discarded", "saved_episodes"}
@@ -416,7 +431,9 @@ async def handle_browser_recording(websocket: WebSocket) -> None:
                 continue
             command = _parse_text(message["text"])
             kind = command.get("type")
-            if kind == "save_episode":
+            if kind == "set_task":
+                await websocket.send_json(session.set_task(_parse_task(command)))
+            elif kind == "save_episode":
                 await websocket.send_json(await asyncio.to_thread(session.save_episode))
             elif kind == "discard_episode":
                 await websocket.send_json(await asyncio.to_thread(session.discard_episode))
