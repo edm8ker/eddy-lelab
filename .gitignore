@@ -1,6 +1,10 @@
 # Only leLab-main is tracked in this repo. Everything else at this level is
 # reference/vendored material used during development and is not published.
-.claude/
+.claude/*
+!.claude/scripts/
+!.claude/commands/
+.claude/commands/*
+!.claude/commands/docs-*.md
 lerobot-main/
 Robotic-arm-main/
 .serena/
