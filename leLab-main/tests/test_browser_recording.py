@@ -292,6 +292,66 @@ def test_resume_adds_episodes_with_another_task(client: TestClient, home: Path, 
     assert [dataset[i]["task"] for i in (0, 3)] == ["Pick up the cube", "Sort the orange cube"]
 
 
+def set_task(ws, task) -> dict:
+    ws.send_text(json.dumps({"type": "set_task", "task": task}))
+    return ws.receive_json()
+
+
+def test_set_task_gives_each_episode_its_own(client: TestClient, home: Path, push: MagicMock) -> None:
+    with client.websocket_connect("/ws/browser-recording") as ws:
+        start(ws)
+        assert set_task(ws, "  put the blue cube in the orange basket ") == {
+            "type": "task_set",
+            "task": "put the blue cube in the orange basket",
+        }
+        record_episode(ws, 1.0)
+        set_task(ws, "put the orange cube in the blue basket")
+        record_episode(ws, 2.0)
+        # Without another set_task the last one stays.
+        record_episode(ws, 3.0)
+        finish(ws)
+
+    dataset = open_dataset(home)
+    assert [dataset[i]["task"] for i in (0, 3, 6)] == [
+        "put the blue cube in the orange basket",
+        "put the orange cube in the blue basket",
+        "put the orange cube in the blue basket",
+    ]
+
+
+def test_set_task_after_a_discarded_episode(client: TestClient, home: Path, push: MagicMock) -> None:
+    with client.websocket_connect("/ws/browser-recording") as ws:
+        start(ws)
+        ws.send_bytes(frame_message(1.0))
+        ws.send_text(json.dumps({"type": "discard_episode"}))
+        ws.receive_json()
+        set_task(ws, "put the blue cube in the blue basket")
+        record_episode(ws, 2.0)
+        finish(ws)
+
+    dataset = open_dataset(home)
+    assert dataset.num_episodes == 1
+    assert dataset[0]["task"] == "put the blue cube in the blue basket"
+
+
+@pytest.mark.parametrize("task", ["  ", None, 3])
+def test_set_task_rejects_an_empty_task(client: TestClient, home: Path, push: MagicMock, task) -> None:
+    with client.websocket_connect("/ws/browser-recording") as ws:
+        start(ws)
+        reply = set_task(ws, task)
+    assert reply["type"] == "error"
+    assert "task must describe" in reply["message"]
+
+
+def test_set_task_rejects_a_change_mid_episode(client: TestClient, home: Path, push: MagicMock) -> None:
+    with client.websocket_connect("/ws/browser-recording") as ws:
+        start(ws)
+        ws.send_bytes(frame_message(1.0))
+        reply = set_task(ws, "put the blue cube in the blue basket")
+    assert reply["type"] == "error"
+    assert "between episodes" in reply["message"]
+
+
 def test_resume_needs_the_dataset_on_this_server(client: TestClient, home: Path, push: MagicMock) -> None:
     with client.websocket_connect("/ws/browser-recording") as ws:
         ws.send_text(json.dumps({**START, "resume": True}))

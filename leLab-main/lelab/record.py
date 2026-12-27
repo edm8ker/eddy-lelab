@@ -21,7 +21,7 @@ import traceback
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from lerobot.configs.dataset import DatasetRecordConfig
 from lerobot.datasets import LeRobotDataset
@@ -68,6 +68,12 @@ saved_episodes = 0  # Track how many episodes have been saved (kept ones only)
 # the files when the session ends -- lerobot can only edit a finalized dataset.
 kept_episode_indices: list[int] = []
 deleted_episode_indices: set[int] = set()
+# With episode_tasks: which of them (by position) are still to record, the
+# current episode's first, and which one each kept episode got. A deleted
+# episode's goes back to the end of the queue, so every instruction still ends
+# up recorded as often as asked.
+pending_task_slots: list[int] = []
+kept_task_slots: list[int] = []
 # Guards the episode counters above between the recording thread and the
 # delete request.
 episode_lock = threading.Lock()
@@ -97,6 +103,9 @@ class RecordingRequest(BaseModel):
     follower_config: str
     dataset_repo_id: str
     single_task: str
+    # Optional instruction for each episode, in order (Challenge 7 records four
+    # commands in one session). Empty: every episode uses single_task.
+    episode_tasks: list[str] = []
     num_episodes: int = 30
     # These two only take effect when timed_sessions=True; see
     # create_record_config()'s UNLIMITED_TIME_S handling otherwise.
@@ -117,6 +126,36 @@ class RecordingRequest(BaseModel):
     streaming_encoding: bool = True
     cameras: dict = {}
     test_mode: bool = False  # Skip robot connection for testing
+
+    @model_validator(mode="after")
+    def _episode_tasks_cover_every_episode(self) -> "RecordingRequest":
+        if self.episode_tasks and (
+            len(self.episode_tasks) != self.num_episodes
+            or not all(task.strip() for task in self.episode_tasks)
+        ):
+            raise ValueError("episode_tasks needs one instruction for each of num_episodes.")
+        return self
+
+
+def next_episode_task(default: str) -> str:
+    """The instruction of the episode being recorded: its episode_tasks entry,
+    else the session's single task."""
+    with episode_lock:
+        if not pending_task_slots:
+            return default
+        return recording_config.episode_tasks[pending_task_slots[0]]
+
+
+def keep_episode(dataset_index: int) -> None:
+    """Count the episode just saved, and take its instruction off the queue."""
+    global saved_episodes, current_episode
+
+    with episode_lock:
+        kept_episode_indices.append(dataset_index)
+        if pending_task_slots:
+            kept_task_slots.append(pending_task_slots.pop(0))
+        saved_episodes += 1
+        current_episode += 1
 
 
 class UploadRequest(BaseModel):
@@ -361,6 +400,8 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
                 saved_episodes = 0
                 kept_episode_indices.clear()
                 deleted_episode_indices.clear()
+                pending_task_slots[:] = range(len(request.episode_tasks))
+                kept_task_slots.clear()
 
             try:
                 logger.info(
@@ -493,6 +534,8 @@ def handle_delete_episode(episode: int) -> dict[str, Any]:
             return {"success": False, "message": f"Episode {episode} hasn't been saved (yet)"}
         index = kept_episode_indices.pop(episode - 1)
         deleted_episode_indices.add(index)
+        if kept_task_slots:
+            pending_task_slots.append(kept_task_slots.pop(episode - 1))
         saved_episodes -= 1
         current_episode -= 1
     logger.info("🗑️ Episode %d (dataset index %d) marked for deletion", episode, index)
@@ -566,6 +609,12 @@ def handle_recording_status() -> dict[str, Any]:
     # can read the actual on-disk repo_id (post stamp) for upload navigation.
     if recording_config:
         status["dataset_repo_id"] = recording_config.dataset_repo_id
+
+    # Always there, so a page can tell that this LeLab knows episode_tasks, and
+    # also after the session ended, as the page counts what it recorded.
+    with episode_lock:
+        status["task_slot"] = pending_task_slots[0] if pending_task_slots else None
+        status["saved_task_slots"] = list(kept_task_slots)
 
     if recording_active and isinstance(current_teleop, GamepadSO101Teleop):
         events = current_teleop.get_teleop_events()
@@ -1044,7 +1093,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                 teleop=teleop,
                 dataset=dataset,
                 control_time_s=cfg.dataset.episode_time_s,
-                single_task=cfg.dataset.single_task,
+                single_task=next_episode_task(cfg.dataset.single_task),
                 display_data=cfg.display_data,
             )
 
@@ -1061,10 +1110,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                 if dataset.has_pending_frames():
                     logger.info(f"🛑 Stop pressed mid-episode -- saving episode {current_episode}")
                     dataset.save_episode()
-                    with episode_lock:
-                        kept_episode_indices.append(dataset.meta.total_episodes - 1)
-                        saved_episodes += 1
-                        current_episode += 1
+                    keep_episode(dataset.meta.total_episodes - 1)
                 else:
                     logger.info("🛑 Stop pressed before any frames were recorded -- nothing to save")
                     dataset.clear_episode_buffer()
@@ -1139,10 +1185,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
             logger.info(f"✅ Episode {current_episode} saved successfully")
 
             # Increment episode counters after successful save
-            with episode_lock:
-                kept_episode_indices.append(dataset.meta.total_episodes - 1)
-                saved_episodes += 1
-                current_episode += 1
+            keep_episode(dataset.meta.total_episodes - 1)
 
             # Check if we should stop recording
             if web_events["stop_recording"]:
