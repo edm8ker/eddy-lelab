@@ -333,6 +333,21 @@ machine, you may need your IT admin to allow it instead.
 - On Windows, check Device Manager → Ports (COM & LPT) to confirm which port the arm's USB-serial
   chip is on.
 
+### "No motors are answering" on a new arm or claw
+
+New Feetech servos all ship as ID 1, so a new arm's six servos answer on top of each other and
+calibration finds none. Give each servo its own ID once (it's stored in the servo, so it survives
+moving the arm to another computer). Run this with the board's serial port. For the arm, it has you
+unplug the cables between the servos, then plug them back in one at a time from the base up, and
+finally move each joint by hand to confirm its ID. For the claw, plug in only the claw's servo:
+
+```bash
+python -m lelab.scripts.setup_motor_ids --device arm --port COM8
+python -m lelab.scripts.setup_motor_ids --device claw --port COM8
+```
+
+Add `--check` to only report which IDs answer, without changing anything.
+
 ### `lelab-gamepad` opens but the page is blank / errors in the browser console
 
 - Hard-refresh the page (`Ctrl+Shift+R`).
